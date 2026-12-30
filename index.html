@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>The Beer Fund — Fantasy Football Archive (2002–2026)</title>
+  <meta name="description" content="25-year fantasy football historical archive for The Beer Fund / The Fund est. 2002 (2002–2026)." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700;800&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand" id="brand-home" role="button" tabindex="0">
+        <div class="brand-emblem" aria-hidden="true">BF</div>
+        <div class="brand-copy">
+          <div class="brand-eyebrow">EST. 2002 &bull; FANTASY FOOTBALL ALMANAC</div>
+          <h1 class="brand-title">THE BEER FUND</h1>
+        </div>
+      </div>
+
+      <div class="header-kpis" id="header-kpis">
+        <div class="kpi-pill"><span class="kpi-val" id="kpi-seasons">—</span><span class="kpi-lbl">Seasons</span></div>
+        <div class="kpi-pill"><span class="kpi-val" id="kpi-owners">—</span><span class="kpi-lbl">Owners</span></div>
+        <div class="kpi-pill"><span class="kpi-val" id="kpi-pot">—</span><span class="kpi-lbl">Top-3 Paid</span></div>
+        <div class="kpi-pill kpi-live" id="kpi-live-pill" hidden><span class="live-dot"></span><span id="kpi-live-text">2026 Live</span></div>
+      </div>
+    </div>
+
+    <nav class="main-nav" aria-label="Primary archive sections">
+      <div class="nav-inner">
+        <button class="nav-btn active" data-view="overview">Overview</button>
+        <button class="nav-btn" data-view="owners">Franchises</button>
+        <button class="nav-btn" data-view="season">Seasons</button>
+        <button class="nav-btn" data-view="drafts">Drafts</button>
+        <button class="nav-btn" data-view="h2h">Head-to-Head</button>
+        <button class="nav-btn" data-view="records">Record Book</button>
+        <button class="nav-btn" data-view="financials">Financials</button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="app-root" class="container">
+    <div class="loading-state">
+      <div class="spinner"></div>
+      <p>Loading 25 seasons of Beer Fund history…</p>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-compact">
+        <strong>The Beer Fund</strong> <span class="muted">&bull; est. 2002 &bull; <span id="footer-span">25 Seasons</span></span>
+      </div>
+      <button id="footer-provenance-btn" class="provenance-btn" type="button" title="View data sources and coverage provenance">
+        Data Provenance &#9432;
+      </button>
+    </div>
+  </footer>
+
+  <!-- Matchup Box Score Modal -->
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-header">
+        <div>
+          <div class="modal-eyebrow" id="modal-eyebrow"></div>
+          <h3 id="modal-title">Matchup Box Score</h3>
+        </div>
+        <button class="modal-close" id="modal-close" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
