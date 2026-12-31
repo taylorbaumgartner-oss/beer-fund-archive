@@ -139,7 +139,7 @@ KNOWN_TEAM_NAME_TO_OWNER: dict[str, str] = {
     "charlestown chiefs": "trey",
     "permian panthers": "trey",
     "shake and bake": "trey",
-    "white lightin'": "trey",
+    "'54 milan indians": "trey",
     "tennessee studs": "matt",
     "feeling dangerous": "matt",
     "slooow live drafters": "matt",
@@ -175,7 +175,7 @@ KNOWN_TEAM_NAME_TO_OWNER: dict[str, str] = {
     "fourteener!": "eric",
     "shine": "eric",
     "new retirement plan": "eric",
-    "'54 milan indians": "eric",
+    "white lightin'": "eric",
     "4th and 20": "trevar",
     "folkston fockers": "joe",
     "generals": "lee",
@@ -1036,8 +1036,66 @@ def parse_yahoo_draft(draft_html: str) -> dict[str, Any] | None:
             if any("pick" in h for h in hdrs) and any("player" in h for h in hdrs):
                 pick_table = t
                 break
+
+    # Fallback: Yahoo 2002-2008 round-by-round Snake draft tables ("Round 1", "Round 2", ...)
     if pick_table is None:
-        return None
+        round_tables: list[tuple[int, dict[str, Any]]] = []
+        for t in p.tables:
+            if not t["rows"] or len(t["rows"]) < 2:
+                continue
+            first_cells = t["rows"][0]["cells"]
+            if first_cells:
+                rm = re.match(r"^round\s+(\d+)$", first_cells[0]["text"].strip(), re.I)
+                if rm:
+                    round_tables.append((int(rm.group(1)), t))
+        if not round_tables:
+            return None
+        round_tables.sort(key=lambda kv: kv[0])
+        picks: list[dict[str, Any]] = []
+        overall_pick = 0
+        for _, rt in round_tables:
+            for row in rt["rows"][1:]:
+                cells = row["cells"]
+                if len(cells) < 3:
+                    continue
+                if safe_int(cells[0]["text"].rstrip(".")) is None:
+                    continue
+                overall_pick += 1
+                player_cell = cells[1]
+                player_txt = player_cell["text"]
+                pm = re.match(r"^(.*?)\s*\(([^-]+?)\s*-\s*([^)]+?)\)\s*$", player_txt)
+                if pm:
+                    player_name = clean_text(pm.group(1))
+                    nfl_team = clean_text(pm.group(2)).upper()
+                    pos = clean_text(pm.group(3)).upper()
+                else:
+                    player_name = clean_text(player_txt)
+                    nfl_team = None
+                    pos = None
+                yahoo_pid = None
+                for lnk in player_cell["links"]:
+                    pid_m = re.search(r"/players/(\d+)", lnk)
+                    if pid_m:
+                        yahoo_pid = pid_m.group(1)
+                        break
+                team_name = clean_text(cells[-1]["text"])
+                picks.append({
+                    "pick": overall_pick,
+                    "player_id": f"yahoo:{yahoo_pid}" if yahoo_pid else None,
+                    "player_name": player_name,
+                    "position": pos,
+                    "nfl_team": nfl_team,
+                    "cost": None,
+                    "team_name": team_name,
+                    "is_keeper": False,
+                })
+        if not picks:
+            return None
+        return {
+            "type": "snake",
+            "total_picks": len(picks),
+            "picks": picks,
+        }
 
     hdrs = [c["text"].lower() for c in pick_table["rows"][0]["cells"]]
     has_salary = any("salary" in h or "cost" in h for h in hdrs)
@@ -1370,6 +1428,8 @@ def classify_yahoo_html(val: Any) -> tuple[bool, str]:
     # Check title / soft-error markers near top or anywhere in error wrapper
     if "There was a problem" in s or "Error #152" in s or "error #152" in s.lower():
         return False, "YAHOO_SOFT_ERR"
+    if "The document you requested was not found" in s:
+        return False, "YAHOO_NOT_FOUND"
     return True, "OK"
 
 
@@ -1444,18 +1504,308 @@ def synthesize_teams_from_home(
     return teams
 
 
+def parse_yahoo_f_pages(
+    valid_f_pages: dict[str, str],
+    league_id: str | None,
+    records_by_tid: dict[str, dict[str, Any]],
+    existing_matchups: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """
+    Extract team metadata (team_id, team_name, manager_name, yahoo_profile),
+    regular-season W-L-T / final rank / Total Points into `records_by_tid`,
+    and deduplicated matchup/score cards from valid Yahoo `f1`/`f2` team pages
+    (e.g., `2002_2004_f.json`, `2005_2008_f.json`, `2009_f2_teams.json`).
+    """
+    f_teams: list[dict[str, Any]] = []
+    extra_matchups: list[dict[str, Any]] = []
+
+    seen_matchup_keys: set[tuple[int, tuple[str, str]]] = set()
+    for m in existing_matchups:
+        wk = m.get("week")
+        t1_id = str((m.get("team1") or {}).get("team_id") or "")
+        t2_id = str((m.get("team2") or {}).get("team_id") or "")
+        if wk is not None and t1_id and t2_id:
+            seen_matchup_keys.add((int(wk), tuple(sorted([t1_id, t2_id]))))
+
+    for tid_k, html_text in sorted(
+        valid_f_pages.items(),
+        key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 999,
+    ):
+        tid = str(tid_k).strip()
+
+        # 1. Extract team_name from <title>, team header, or f2/<league_id>/<tid> links
+        team_name: str | None = None
+        tm = re.search(r"<title>(.*?)</title>", html_text, re.S | re.I)
+        if tm:
+            title_head = clean_text(tm.group(1)).split("|")[0].strip()
+            if " - " in title_head:
+                cand = title_head.split(" - ", 1)[1].strip()
+                if cand:
+                    team_name = cand
+        if not team_name and league_id:
+            lm = re.search(
+                rf'href="[^"]*/f\d/{re.escape(str(league_id))}/{re.escape(tid)}(?:/team)?[^"]*"[^>]*>([^<]+)</a>',
+                html_text,
+                re.I,
+            )
+            if lm:
+                cand = clean_text(lm.group(1))
+                if cand and cand.lower() not in ("logo", "view matchup"):
+                    team_name = cand
+        if not team_name:
+            hm = re.search(r"([A-Za-z0-9][^<]{1,60}?)'s Offense roster", html_text)
+            if hm:
+                team_name = clean_text(hm.group(1))
+        if not team_name:
+            team_name = f"Team {tid}"
+
+        # Team card header sits immediately before #yspmaincontent
+        main_idx = html_text.find('id="yspmaincontent"')
+        if main_idx == -1:
+            main_idx = html_text.find("yspmaincontent")
+        hdr = html_text[max(0, main_idx - 7000):main_idx] if main_idx != -1 else html_text[:25000]
+
+        # 2. Extract yahoo_profile and manager_name from header caption
+        yahoo_profile: str | None = None
+        manager_name: str | None = None
+        prof_m = re.search(r'profiles\.sports\.yahoo\.com/profile/([^"\'?&/<]+)', hdr, re.I)
+        if prof_m:
+            yahoo_profile = prof_m.group(1).strip()
+        cap_m = re.search(r'<div[^>]*class="[^"]*caption[^"]*"[^>]*>(.*?)</div>', hdr, re.S | re.I)
+        if cap_m:
+            cap_link = re.search(r"<a[^>]*>([^<]+)</a>", cap_m.group(1), re.S | re.I)
+            if cap_link:
+                mgr_cand = clean_text(cap_link.group(1))
+                if mgr_cand and mgr_cand.lower() != "--hidden--":
+                    manager_name = mgr_cand
+
+        # 3. Harvest W-L-T, final rank, and Total Points into records_by_tid
+        rec_entry = dict(records_by_tid.get(tid) or {})
+        wlt_m = re.search(
+            r'<span[^>]*Fw-b\s+Fz-(?:35|xxl)[^>]*>(\d+)-(\d+)-(\d+)</span>\s*<em[^>]*>(\d+)<sup>(?:st|nd|rd|th)</sup>\s*Place</em>',
+            hdr,
+            re.S | re.I,
+        )
+        if wlt_m:
+            rec_entry.setdefault("wins", int(wlt_m.group(1)))
+            rec_entry.setdefault("losses", int(wlt_m.group(2)))
+            rec_entry.setdefault("ties", int(wlt_m.group(3)))
+            rec_entry.setdefault("final_rank", int(wlt_m.group(4)))
+        else:
+            hdr_text = clean_text(strip_tags(hdr))
+            fb_wlt = re.search(r"\b(\d{1,2})-(\d{1,2})-(\d{1,2})\b", hdr_text)
+            if fb_wlt:
+                rec_entry.setdefault("wins", int(fb_wlt.group(1)))
+                rec_entry.setdefault("losses", int(fb_wlt.group(2)))
+                rec_entry.setdefault("ties", int(fb_wlt.group(3)))
+            fb_rk = re.search(r"\b(\d{1,2})\s*(?:st|nd|rd|th)\s+Place\b", hdr_text, re.I)
+            if fb_rk:
+                rec_entry.setdefault("final_rank", int(fb_rk.group(1)))
+
+        pts_m = re.search(
+            r'<span[^>]*Fw-b\s+Fz-(?:35|xxl)[^>]*>([\d,]+\.\d+)</span>\s*<em[^>]*>Total Points',
+            hdr,
+            re.S | re.I,
+        )
+        if pts_m:
+            pf_val = safe_float(pts_m.group(1).replace(",", ""))
+            if pf_val is not None:
+                rec_entry.setdefault("points_for", pf_val)
+
+        if rec_entry:
+            records_by_tid[tid] = rec_entry
+
+        # 4. Harvest any matchup/score card (#team-card-matchup) into extra_matchups (deduplicated)
+        mc_idx = hdr.find('id="team-card-matchup"')
+        if mc_idx != -1:
+            mc_html = hdr[mc_idx:]
+            vs_m = re.search(
+                r'Week\s+(\d+)\s+vs\s+<a[^>]*href="[^"]*/f\d/\d+/(\d+)"[^>]*>([^<]+)</a>',
+                mc_html,
+                re.S | re.I,
+            )
+            scores = re.findall(
+                r"<div\s+class=['\"]Fz-lg[^'\"]*['\"]>([\d.]+)</div>\s*<div\s+class=['\"]F-shade[^'\"]*['\"]>([\d.]+)</div>",
+                mc_html,
+                re.S | re.I,
+            )
+            if vs_m and len(scores) >= 2:
+                wk_num = int(vs_m.group(1))
+                opp_tid = vs_m.group(2).strip()
+                opp_name = clean_text(vs_m.group(3))
+                p1, proj1 = safe_float(scores[0][0]), safe_float(scores[0][1])
+                p2, proj2 = safe_float(scores[1][0]), safe_float(scores[1][1])
+                pair_key = (wk_num, tuple(sorted([tid, opp_tid])))
+                if p1 is not None and p2 is not None and pair_key not in seen_matchup_keys:
+                    seen_matchup_keys.add(pair_key)
+                    extra_matchups.append({
+                        "matchup_id": len(existing_matchups) + len(extra_matchups) + 1,
+                        "week": wk_num,
+                        "team1": {
+                            "team_id": tid,
+                            "team_name": team_name,
+                            "points": p1,
+                            "projected_points": proj1,
+                        },
+                        "team2": {
+                            "team_id": opp_tid,
+                            "team_name": opp_name,
+                            "points": p2,
+                            "projected_points": proj2,
+                        },
+                        "winner_team_id": tid if p1 > p2 else (opp_tid if p2 > p1 else None),
+                        "margin": round(abs(p1 - p2), 2),
+                    })
+
+        f_teams.append({
+            "team_id": tid,
+            "team_name": team_name,
+            "manager_name": manager_name,
+            "is_commissioner": tid == "1",
+            "yahoo_profile": yahoo_profile,
+            "_email_internal": None,
+            "avatar_url": None,
+            "waiver_budget_remaining": None,
+            "waiver_priority": None,
+            "moves": None,
+            "trades": None,
+            "final_rank": rec_entry.get("final_rank"),
+            "points_for": rec_entry.get("points_for"),
+        })
+
+    return f_teams, extra_matchups
+
+
+parse_yahoo_f2_pages = parse_yahoo_f_pages
+
+
+def _yahoo_html_quality(entry: dict[str, Any]) -> tuple[int, int, int]:
+    """Score a raw Yahoo season entry by (has_valid_home, valid_html_count, valid_f_pages_count)."""
+    htmls = entry.get("html") or {}
+    valid_count = sum(1 for v in htmls.values() if classify_yahoo_html(v)[0])
+    has_home = 1 if classify_yahoo_html(htmls.get("home"))[0] else 0
+    f_pages = entry.get("f2_pages") or entry.get("pages") or {}
+    valid_pages = sum(1 for v in f_pages.values() if classify_yahoo_html(v)[0]) if isinstance(f_pages, dict) else 0
+    return (has_home, valid_count, valid_pages)
+
+
+def _merge_raw_yahoo_season(
+    raw_seasons: dict[int, dict[str, Any]],
+    yr: int,
+    candidate: dict[str, Any],
+    duplicate_sources: dict[int, list[str]],
+) -> None:
+    """
+    Merge a Yahoo season snapshot into `raw_seasons[yr]` without letting an older/invalid
+    or slug-only batch entry shadow a richer numeric `f`-code capture or wiping out `f2_pages`.
+    """
+    # Normalize `pages` -> `f2_pages` on candidate
+    if isinstance(candidate.get("pages"), dict) and not candidate.get("f2_pages"):
+        candidate = {**candidate, "f2_pages": candidate["pages"], "_f2_source_file": candidate.get("_source_file")}
+
+    existing = raw_seasons.get(yr)
+    if existing is None:
+        raw_seasons[yr] = candidate
+        return
+
+    cand_file = candidate.get("_source_file")
+    exist_file = existing.get("_source_file")
+    exist_q = _yahoo_html_quality(existing)
+    cand_q = _yahoo_html_quality(candidate)
+
+    # Preserve best f2_pages & metadata across merges regardless of glob order
+    exist_f2 = existing.get("f2_pages") if isinstance(existing.get("f2_pages"), dict) else {}
+    cand_f2 = candidate.get("f2_pages") if isinstance(candidate.get("f2_pages"), dict) else {}
+    exist_f2_ok = sum(1 for v in exist_f2.values() if classify_yahoo_html(v)[0])
+    cand_f2_ok = sum(1 for v in cand_f2.values() if classify_yahoo_html(v)[0])
+    if cand_f2_ok > exist_f2_ok:
+        preserved_f2 = cand_f2
+        preserved_f2_file = candidate.get("_f2_source_file") or cand_file
+    elif exist_f2:
+        preserved_f2 = exist_f2
+        preserved_f2_file = existing.get("_f2_source_file") or exist_file
+    else:
+        preserved_f2 = cand_f2 or None
+        preserved_f2_file = candidate.get("_f2_source_file")
+
+    preserved_lid = str(candidate.get("league_id") or existing.get("league_id") or "")
+    preserved_fcode = candidate.get("f_code") or existing.get("f_code")
+    preserved_slug = candidate.get("slug") or existing.get("slug")
+    preserved_url = candidate.get("url") or existing.get("url")
+    supplements: list[str] = list(existing.get("_html_supplements") or []) + list(candidate.get("_html_supplements") or [])
+
+    if cand_q >= exist_q:
+        merged_html = dict(candidate.get("html") or {})
+        cherry_picked = False
+        for sec, val in (existing.get("html") or {}).items():
+            if not classify_yahoo_html(merged_html.get(sec))[0] and classify_yahoo_html(val)[0]:
+                merged_html[sec] = val
+                cherry_picked = True
+        merged = {**candidate, "html": merged_html}
+        if exist_file and exist_file != cand_file and exist_file != preserved_f2_file:
+            if cherry_picked:
+                supplements.append(exist_file)
+            else:
+                duplicate_sources.setdefault(yr, []).append(exist_file)
+    else:
+        merged_html = dict(existing.get("html") or {})
+        cherry_picked = False
+        for sec, val in (candidate.get("html") or {}).items():
+            if not classify_yahoo_html(merged_html.get(sec))[0] and classify_yahoo_html(val)[0]:
+                merged_html[sec] = val
+                cherry_picked = True
+        merged = {**existing, "html": merged_html}
+        if cand_file and cand_file != exist_file and cand_file != preserved_f2_file:
+            if cherry_picked:
+                supplements.append(cand_file)
+            else:
+                duplicate_sources.setdefault(yr, []).append(cand_file)
+
+    if preserved_f2:
+        merged["f2_pages"] = preserved_f2
+    if preserved_f2_file:
+        merged["_f2_source_file"] = preserved_f2_file
+    if preserved_lid:
+        merged["league_id"] = preserved_lid
+    if preserved_fcode:
+        merged["f_code"] = preserved_fcode
+    if preserved_slug:
+        merged["slug"] = preserved_slug
+    if preserved_url:
+        merged["url"] = preserved_url
+    if supplements:
+        merged["_html_supplements"] = sorted(set(supplements))
+
+    raw_seasons[yr] = merged
+
+
+def _merge_weekly_supplements(
+    weekly_supplements: dict[int, dict[str, str]],
+    yr: int,
+    new_weeks: dict[str, Any],
+) -> None:
+    """Merge weekly matchup HTML while never letting invalid/404 entries overwrite valid weeks."""
+    bucket = weekly_supplements.setdefault(yr, {})
+    for wk_k, val in new_weeks.items():
+        wk_s = str(wk_k)
+        if wk_s not in bucket or classify_yahoo_html(val)[0] or not classify_yahoo_html(bucket[wk_s])[0]:
+            bucket[wk_s] = val
+
+
 def load_all_yahoo_html(yahoo_dir: Path) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]:
     """
     Scan data/yahoo_html/*.json and parse every valid season found.
     Supports:
       - Single-season files (`{"year": ..., "html": {...}}`)
       - Weekly supplement files (`{"year": ..., "matchups_by_week": {...}}`)
+      - Team-page `f2` supplements (`{"year": ..., "league_id": ..., "pages": {"1": ..., ...}}`)
       - Combined multi-season batches (`{"seasons": {"2010": {"html": {...}, "matchups_by_week": {...}}}}`)
       - Slug-based batches (`{"slug": "thefund", "seasons": {"2002": {"url": ..., "html": {...}, "matchups_by_week": {...}}}}`)
     Returns (parsed_seasons, yahoo_fetch_diagnostics).
     """
     raw_seasons: dict[int, dict[str, Any]] = {}
     weekly_supplements: dict[int, dict[str, str]] = {}
+    duplicate_sources: dict[int, list[str]] = {}
     if not yahoo_dir.exists():
         return {}, {}
 
@@ -1473,21 +1823,30 @@ def load_all_yahoo_html(yahoo_dir: Path) -> tuple[dict[int, dict[str, Any]], dic
                 if not isinstance(s_obj, dict):
                     continue
                 yr = int(s_obj.get("year") or yr_k)
-                if "html" in s_obj:
+                if "html" in s_obj or isinstance(s_obj.get("pages"), dict):
                     entry = {**s_obj, "_source_file": jf.name}
                     if slug and not entry.get("slug"):
                         entry["slug"] = slug
-                    raw_seasons[yr] = entry
+                    if isinstance(s_obj.get("pages"), dict):
+                        entry["f2_pages"] = s_obj["pages"]
+                        entry["_f2_source_file"] = jf.name
+                    _merge_raw_yahoo_season(raw_seasons, yr, entry, duplicate_sources)
                 if isinstance(s_obj.get("matchups_by_week"), dict):
-                    weekly_supplements.setdefault(yr, {}).update(s_obj["matchups_by_week"])
+                    _merge_weekly_supplements(weekly_supplements, yr, s_obj["matchups_by_week"])
         elif "html" in payload and "year" in payload:
             yr = int(payload["year"])
-            raw_seasons[yr] = {**payload, "_source_file": jf.name}
+            _merge_raw_yahoo_season(raw_seasons, yr, {**payload, "_source_file": jf.name}, duplicate_sources)
             if isinstance(payload.get("matchups_by_week"), dict):
-                weekly_supplements.setdefault(yr, {}).update(payload["matchups_by_week"])
+                _merge_weekly_supplements(weekly_supplements, yr, payload["matchups_by_week"])
         elif "matchups_by_week" in payload and "year" in payload and isinstance(payload["matchups_by_week"], dict):
             yr = int(payload["year"])
-            weekly_supplements.setdefault(yr, {}).update(payload["matchups_by_week"])
+            _merge_weekly_supplements(weekly_supplements, yr, payload["matchups_by_week"])
+        elif isinstance(payload.get("pages"), dict) and "year" in payload:
+            yr = int(payload["year"])
+            entry = raw_seasons.setdefault(yr, {"year": yr, "html": {}, "_source_file": jf.name})
+            entry["league_id"] = entry.get("league_id") or str(payload.get("league_id") or "")
+            entry["f2_pages"] = payload["pages"]
+            entry["_f2_source_file"] = jf.name
 
     parsed: dict[int, dict[str, Any]] = {}
     diagnostics: dict[int, dict[str, Any]] = {}
@@ -1506,6 +1865,19 @@ def load_all_yahoo_html(yahoo_dir: Path) -> tuple[dict[int, dict[str, Any]], dic
             else:
                 html_errors[sec] = st
 
+        # Validate every f2 team page cleanly (skipping ERR_* / invalid shells)
+        valid_f2_pages: dict[str, str] = {}
+        f2_errors: dict[str, str] = {}
+        for tid_k, pg_val in sorted(
+            (s_obj.get("f2_pages") or {}).items(),
+            key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 999,
+        ):
+            ok, st = classify_yahoo_html(pg_val)
+            if ok:
+                valid_f2_pages[str(tid_k)] = pg_val
+            else:
+                f2_errors[str(tid_k)] = st
+
         # Validate every weekly matchup HTML cleanly
         valid_weeks: dict[str, str] = {}
         week_errors: dict[str, str] = {}
@@ -1519,20 +1891,41 @@ def load_all_yahoo_html(yahoo_dir: Path) -> tuple[dict[int, dict[str, Any]], dic
             else:
                 week_errors[str(wk_str)] = st
 
-        diagnostics[yr] = {
+        dup_files = sorted(set(duplicate_sources.get(yr) or []))
+        if dup_files:
+            f2_tag = (
+                f" + {s_obj['_f2_source_file']}"
+                if s_obj.get("_f2_source_file") and s_obj.get("_f2_source_file") != s_obj.get("_source_file")
+                else ""
+            )
+            print(
+                f"  [info] Yahoo {yr}: preferred {s_obj.get('_source_file')}{f2_tag}"
+                f" over duplicate batch entry in {', '.join(dup_files)}."
+            )
+
+        diag_entry: dict[str, Any] = {
             "source_file": s_obj.get("_source_file"),
+            "f2_pages_source": s_obj.get("_f2_source_file"),
+            "superseded_sources": dup_files if dup_files else None,
             "slug": s_obj.get("slug"),
             "url": s_obj.get("url"),
             "html_ok": sorted(valid_html.keys()),
             "html_errors": html_errors,
+            "f2_pages_ok_count": len(valid_f2_pages),
+            "f2_pages_errors": f2_errors if f2_errors else None,
             "weeks_ok_count": len(valid_weeks),
             "weeks_ok": sorted(int(w) for w in valid_weeks if w.isdigit()),
             "weeks_errors_count": len(week_errors),
             "weeks_error_sample": dict(list(week_errors.items())[:3]),
         }
+        if s_obj.get("f_code"):
+            diag_entry["f_code"] = s_obj["f_code"]
+        if s_obj.get("_html_supplements"):
+            diag_entry["html_supplements"] = s_obj["_html_supplements"]
+        diagnostics[yr] = diag_entry
 
-        # If ALL Yahoo endpoints failed (e.g. 2009 Yahoo Error #152 / soft error), skip Yahoo merge so Excel stands clean
-        if not valid_html and not valid_weeks:
+        # If ALL Yahoo endpoints failed (e.g. Yahoo Error #152 / soft error), skip Yahoo merge so Excel stands clean
+        if not valid_html and not valid_weeks and not valid_f2_pages:
             print(f"  [warn] Yahoo {yr}: all endpoints failed/soft-errored ({html_errors}); falling back to Excel-only.")
             continue
 
@@ -1542,20 +1935,29 @@ def load_all_yahoo_html(yahoo_dir: Path) -> tuple[dict[int, dict[str, Any]], dic
         tx_html = valid_html.get("transactions", "")
         rb_html = valid_html.get("recordbook", "")
         matchup_html = valid_html.get("matchup", "")
+        matchups_html = valid_html.get("matchups", "")
 
         league_name, smart_ad_ranked = parse_yahoo_smart_ad(home_html) if home_html else (None, [])
         if not league_name and home_html:
             league_name = extract_yahoo_title_league_name(home_html)
 
-        league_id = str(s_obj.get("league_id") or "") or None
-        if not league_id and home_html:
+        league_id = None
+        if home_html:
             lid_m = re.search(rf"/{yr}/f\d/(\d+)/\d+", home_html)
             if lid_m:
                 league_id = lid_m.group(1)
+        if not league_id:
+            league_id = str(s_obj.get("league_id") or "") or None
 
         teams = parse_yahoo_teams(teams_html) if teams_html else []
         bracket = parse_yahoo_playoff_bracket(home_html) if home_html else []
         final_week, home_matchups, records_by_tid = parse_yahoo_home_matchups(home_html) if home_html else (None, [], {})
+        if matchups_html:
+            _, m_page_ms, m_page_recs = parse_yahoo_home_matchups(matchups_html)
+            for tid_k, rec_v in m_page_recs.items():
+                records_by_tid.setdefault(tid_k, rec_v)
+            if m_page_ms:
+                home_matchups = home_matchups + m_page_ms
         draft = parse_yahoo_draft(draft_html) if draft_html else None
         transactions = parse_yahoo_transactions(tx_html) if tx_html else (parse_yahoo_transactions(home_html) if home_html else [])
         recordbook = parse_yahoo_recordbook(rb_html) if rb_html else []
@@ -1593,9 +1995,36 @@ def load_all_yahoo_html(yahoo_dir: Path) -> tuple[dict[int, dict[str, Any]], dic
         if extra_matchups:
             home_matchups = home_matchups + extra_matchups
 
-        # If `teams` page was HTTP_404 (2002-2008 slug archives), synthesize Yahoo teams from home HTML
+        # Extract teams, W-L-T/final rank/points, and deduplicated matchups from f1/f2 team pages
+        f2_teams: list[dict[str, Any]] = []
+        if valid_f2_pages:
+            f2_teams, f2_matchups = parse_yahoo_f_pages(valid_f2_pages, league_id, records_by_tid, home_matchups)
+            if f2_matchups:
+                home_matchups = home_matchups + f2_matchups
+
+        # If `teams` page was HTTP_404 (e.g. 2002-2009 slug archives), synthesize from home HTML
+        # and enrich/backfill all teams from valid f2 team pages when present.
         if not teams and home_html:
             teams = synthesize_teams_from_home(home_html, smart_ad_ranked, bracket, home_matchups, records_by_tid)
+        if f2_teams:
+            if not teams:
+                teams = f2_teams
+            else:
+                existing_by_tid = {t["team_id"]: t for t in teams if t.get("team_id")}
+                for ft in f2_teams:
+                    ex_t = existing_by_tid.get(ft["team_id"])
+                    if ex_t is not None:
+                        if not ex_t.get("manager_name") and ft.get("manager_name"):
+                            ex_t["manager_name"] = ft["manager_name"]
+                        if not ex_t.get("yahoo_profile") and ft.get("yahoo_profile"):
+                            ex_t["yahoo_profile"] = ft["yahoo_profile"]
+                        if ex_t.get("final_rank") is None and ft.get("final_rank") is not None:
+                            ex_t["final_rank"] = ft["final_rank"]
+                        if ex_t.get("points_for") is None and ft.get("points_for") is not None:
+                            ex_t["points_for"] = ft["points_for"]
+                    else:
+                        teams.append(ft)
+                        existing_by_tid[ft["team_id"]] = ft
 
         # Derive final_rank from SmartAd ranked team list (matches 1..N order cleanly)
         rank_by_tname: dict[str, int] = {}
@@ -1627,7 +2056,7 @@ def load_all_yahoo_html(yahoo_dir: Path) -> tuple[dict[int, dict[str, Any]], dic
                 elif s2 is None and s1 in (5, 6) and t2:
                     seed_by_tid.setdefault(t2, 9 - s1)
 
-        # Merge record/rank/seed into team objects
+        # Merge record/rank/seed/points into team objects
         for t in teams:
             tid = t["team_id"]
             rec = records_by_tid.get(tid or "", {})
@@ -1635,6 +2064,8 @@ def load_all_yahoo_html(yahoo_dir: Path) -> tuple[dict[int, dict[str, Any]], dic
             t["losses"] = rec.get("losses")
             t["ties"] = rec.get("ties")
             t["final_rank"] = rec.get("final_rank") or t.get("final_rank") or rank_by_tname.get(t["team_name"].lower())
+            if rec.get("points_for") is not None and t.get("points_for") is None:
+                t["points_for"] = rec["points_for"]
             t["playoff_seed"] = seed_by_tid.get(tid or "")
             t["made_playoffs"] = (tid in playoff_tids) if playoff_tids else None
 
@@ -2226,11 +2657,14 @@ def resolve_yahoo_owner(
     if prof and prof in YAHOO_PROFILE_TO_OWNER:
         return YAHOO_PROFILE_TO_OWNER[prof]
 
+    tname_low = clean_text(team_obj.get("team_name") or "").lower()
+    if not prof and tname_low in KNOWN_TEAM_NAME_TO_OWNER:
+        return KNOWN_TEAM_NAME_TO_OWNER[tname_low]
+
     email = (team_obj.get("_email_internal") or "").strip().lower()
     if email and email in EMAIL_TO_OWNER:
         return EMAIL_TO_OWNER[email]
 
-    tname_low = clean_text(team_obj.get("team_name") or "").lower()
     if tname_low in KNOWN_TEAM_NAME_TO_OWNER:
         return KNOWN_TEAM_NAME_TO_OWNER[tname_low]
 
@@ -2545,7 +2979,7 @@ def build_archive(root_dir: Path) -> dict[str, Any]:
                     "h2h_ties": t["ties"],
                     "median_wins": None,
                     "median_losses": None,
-                    "points_for": None,
+                    "points_for": t.get("points_for"),
                     "points_against": None,
                     "max_points_for": None,
                     "moves": t["moves"],
@@ -2934,7 +3368,7 @@ def build_archive(root_dir: Path) -> dict[str, Any]:
                     "h2h_ties": None,
                     "median_wins": None,
                     "median_losses": None,
-                    "points_for": None,
+                    "points_for": t.get("points_for"),
                     "points_against": None,
                     "max_points_for": None,
                     "moves": None,
@@ -3462,11 +3896,13 @@ def build_archive(root_dir: Path) -> dict[str, Any]:
     total_shit_king_penalties = round(sum(x["shit_king_penalty"] or 0 for x in fin_by_year), 2)
 
     # -----------------------------------------------------------------------
-    # 6. Draft Insights (Auction 2010-2023 vs Snake 2024-2026)
+    # 6. Draft Insights (Early Snake 2002-2008, Auction 2010-2023, Superflex Snake 2024-2026)
     # -----------------------------------------------------------------------
     draft_years = [yr for yr in all_years if seasons_out[str(yr)].get("draft")]
     auction_years = [yr for yr in draft_years if seasons_out[str(yr)]["draft"]["type"] == "auction"]
-    snake_years = [yr for yr in draft_years if seasons_out[str(yr)]["draft"]["type"] == "snake"]
+    all_snake_years = [yr for yr in draft_years if seasons_out[str(yr)]["draft"]["type"] == "snake"]
+    early_snake_years = [yr for yr in all_snake_years if seasons_out[str(yr)]["platform"] != "sleeper"]
+    snake_years = [yr for yr in all_snake_years if seasons_out[str(yr)]["platform"] == "sleeper"] or all_snake_years
 
     owner_draft_acc: dict[str, dict[str, Any]] = defaultdict(lambda: {
         "total_picks": 0,
@@ -3529,7 +3965,7 @@ def build_archive(root_dir: Path) -> dict[str, Any]:
                     "team_name": pk.get("team_name"),
                 })
 
-            if not is_auc and pk.get("round") == 1:
+            if not is_auc and pk.get("round") == 1 and pos != "OTHER":
                 snake_r1_pos_counts[pos] += 1
 
             if oid:
@@ -3640,6 +4076,7 @@ def build_archive(root_dir: Path) -> dict[str, Any]:
             "years_covered": draft_years,
             "auction_years": auction_years,
             "snake_years": snake_years,
+            "early_snake_years": early_snake_years,
             "total_picks": total_draft_picks,
         },
         "by_owner": draft_by_owner,
