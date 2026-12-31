@@ -15,7 +15,25 @@ const state = {
   ownersSort: { key: "championships", dir: "desc" },
   draftFilter: { year: "", owner: "", pos: "", round: "", query: "" },
   txFilter: { owner: "", type: "" },
+  raceSelectionByYear: {}, // yearStr -> Set(owner_id)
 };
+
+const RACE_PALETTE = [
+  "#f5c45e", // amber
+  "#34d399", // emerald
+  "#60a5fa", // sky
+  "#f87171", // coral
+  "#c084fc", // violet
+  "#22d3ee", // cyan
+  "#fb923c", // orange
+  "#f472b6", // pink
+  "#a3e635", // lime
+  "#818cf8", // indigo
+  "#2dd4bf", // teal
+  "#fbbf24", // gold
+  "#e879f9", // fuchsia
+  "#94a3b8", // slate
+];
 
 // ---------------------------------------------------------------------------
 // Formatting & Escaping Helpers
@@ -992,7 +1010,371 @@ function renderSeasonStandings(s) {
       </table>
     </div>
     ${footnotes.length ? `<p class="muted" style="font-size:12px;margin-top:8px">${footnotes.join(" ")}</p>` : ""}
+    ${renderCumulativePointsRaceCard(s)}
   `;
+}
+
+function computeCumulativePointsRace(s) {
+  if (!s || s.matchup_coverage !== "full" || !s.matchups_by_week) return null;
+
+  const regWeeks = Object.keys(s.matchups_by_week)
+    .map((w) => Number(w))
+    .filter((wk) => {
+      const games = s.matchups_by_week[String(wk)] || [];
+      return games.some((g) => !g.is_playoff && g.played);
+    })
+    .sort((a, b) => a - b);
+
+  if (regWeeks.length < 2) return null;
+
+  const standingMap = {};
+  for (const r of s.standings || []) {
+    standingMap[r.owner_id] = r;
+  }
+
+  const weeklyScores = {}; // owner_id -> { wk -> pts }
+  const ownerNames = {};
+
+  for (const wk of regWeeks) {
+    const games = s.matchups_by_week[String(wk)] || [];
+    for (const g of games) {
+      if (g.is_playoff || !g.played) continue;
+      for (const side of [g.team1, g.team2]) {
+        if (!side || !side.owner_id) continue;
+        if (!weeklyScores[side.owner_id]) weeklyScores[side.owner_id] = {};
+        weeklyScores[side.owner_id][wk] = Number(side.points) || 0;
+        if (!ownerNames[side.owner_id]) {
+          ownerNames[side.owner_id] = standingMap[side.owner_id]?.owner_name || side.owner_name || side.owner_id;
+        }
+      }
+    }
+  }
+
+  const ownerIds = Object.keys(weeklyScores);
+  if (!ownerIds.length) return null;
+
+  const series = ownerIds.map((oid) => {
+    let cum = 0;
+    const points = regWeeks.map((wk) => {
+      const wkPts = weeklyScores[oid][wk] ?? 0;
+      cum = Math.round((cum + wkPts) * 100) / 100;
+      return { week: wk, wkPts, cumPts: cum };
+    });
+    const st = standingMap[oid];
+    return {
+      owner_id: oid,
+      owner_name: ownerNames[oid],
+      team_name: st?.team_name || "",
+      final_rank: st?.final_rank ?? null,
+      points,
+      totalPts: cum,
+      color: "#94a3b8",
+    };
+  });
+
+  series.sort((a, b) => b.totalPts - a.totalPts || a.owner_name.localeCompare(b.owner_name));
+  series.forEach((entry, idx) => {
+    entry.rankByPts = idx + 1;
+    entry.color = RACE_PALETTE[idx % RACE_PALETTE.length];
+  });
+
+  return { weeks: regWeeks, series };
+}
+
+function getRaceSelection(yearStr, race) {
+  const validIds = new Set(race.series.map((x) => x.owner_id));
+  if (!state.raceSelectionByYear[yearStr]) {
+    state.raceSelectionByYear[yearStr] = new Set(race.series.slice(0, 3).map((x) => x.owner_id));
+  } else {
+    // Ensure stored IDs belong to this season
+    const cleaned = new Set([...state.raceSelectionByYear[yearStr]].filter((id) => validIds.has(id)));
+    state.raceSelectionByYear[yearStr] = cleaned;
+  }
+  return state.raceSelectionByYear[yearStr];
+}
+
+function renderPointsRaceInner(s, race) {
+  const yearStr = String(s.year);
+  const selected = getRaceSelection(yearStr, race);
+  const activeSeries = race.series.filter((x) => selected.has(x.owner_id));
+  const weeks = race.weeks;
+
+  const W = 880, H = 340;
+  const padL = 56, padR = 128, padT = 20, padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const maxSource = activeSeries.length ? activeSeries : race.series;
+  const rawMax = Math.max(...maxSource.map((x) => x.totalPts), 200);
+  const yStep = rawMax > 2200 ? 500 : rawMax > 1400 ? 400 : rawMax > 800 ? 250 : 200;
+  const maxY = Math.ceil((rawMax * 1.05) / yStep) * yStep;
+
+  const xForIdx = (i) => padL + (weeks.length > 1 ? (i / (weeks.length - 1)) * plotW : plotW / 2);
+  const yForVal = (v) => padT + plotH - (v / Math.max(1, maxY)) * plotH;
+
+  // Y gridlines & ticks
+  const yTicks = [];
+  for (let v = 0; v <= maxY; v += yStep) {
+    const y = yForVal(v);
+    yTicks.push(`
+      <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.13)" stroke-width="1" />
+      <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="#8b99b0" font-size="10.5" font-family="IBM Plex Mono, monospace">${v.toLocaleString("en-US")}</text>
+    `);
+  }
+
+  // X gridlines & week labels
+  const xTicks = weeks.map((wk, i) => {
+    const x = xForIdx(i);
+    return `
+      <line x1="${x.toFixed(1)}" y1="${padT}" x2="${x.toFixed(1)}" y2="${H - padB}" stroke="rgba(148,163,184,0.07)" stroke-width="1" />
+      <text x="${x.toFixed(1)}" y="${H - padB + 17}" text-anchor="middle" fill="#8b99b0" font-size="10.5" font-family="IBM Plex Mono, monospace">W${wk}</text>
+    `;
+  });
+
+  // Compute collision-free right-side end labels for active series
+  const endLabels = activeSeries
+    .map((entry) => {
+      const last = entry.points[entry.points.length - 1];
+      return {
+        entry,
+        y: yForVal(last.cumPts),
+        rawY: yForVal(last.cumPts),
+      };
+    })
+    .sort((a, b) => a.y - b.y);
+
+  const minLabelGap = 15;
+  for (let pass = 0; pass < 4; pass++) {
+    for (let i = 1; i < endLabels.length; i++) {
+      if (endLabels[i].y - endLabels[i - 1].y < minLabelGap) {
+        const push = (minLabelGap - (endLabels[i].y - endLabels[i - 1].y)) / 2;
+        endLabels[i - 1].y -= push;
+        endLabels[i].y += push;
+      }
+    }
+    for (const lbl of endLabels) {
+      lbl.y = Math.max(padT + 6, Math.min(H - padB - 4, lbl.y));
+    }
+  }
+
+  const labelYById = {};
+  for (const lbl of endLabels) labelYById[lbl.entry.owner_id] = lbl.y;
+
+  // Render lines bottom-to-top so #1 leader draws cleanly on top
+  const drawOrder = [...activeSeries].reverse();
+  const linesSvg = drawOrder
+    .map((entry) => {
+      const ptsStr = entry.points
+        .map((pt, i) => `${xForIdx(i).toFixed(1)},${yForVal(pt.cumPts).toFixed(1)}`)
+        .join(" ");
+      const lastX = xForIdx(entry.points.length - 1);
+      const lastRawY = yForVal(entry.totalPts);
+      const lblY = labelYById[entry.owner_id] ?? lastRawY;
+      const shortName = entry.owner_name.length > 13 ? entry.owner_name.slice(0, 12) + "…" : entry.owner_name;
+
+      const dots = entry.points
+        .map((pt, i) => {
+          const cx = xForIdx(i);
+          const cy = yForVal(pt.cumPts);
+          const nativeTip = `${entry.owner_name} • Week ${pt.week}: ${fmtDec(pt.wkPts)} pts (Cumulative: ${pt.cumPts.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`;
+          return `
+            <g class="race-pt-group" tabindex="0"
+               data-race-owner="${esc(entry.owner_name)}"
+               data-race-color="${entry.color}"
+               data-race-wk="${pt.week}"
+               data-race-pts="${fmtDec(pt.wkPts)}"
+               data-race-cum="${pt.cumPts.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}">
+              <title>${esc(nativeTip)}</title>
+              <circle class="race-hit" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10" fill="transparent" />
+              <circle class="race-dot" cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.6" fill="${entry.color}" stroke="#0c1017" stroke-width="1.5" />
+            </g>`;
+        })
+        .join("");
+
+      return `
+        <g class="race-series">
+          <polyline fill="none" stroke="${entry.color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.92" points="${ptsStr}" />
+          ${dots}
+          <line x1="${(lastX + 5).toFixed(1)}" y1="${lastRawY.toFixed(1)}" x2="${(lastX + 11).toFixed(1)}" y2="${lblY.toFixed(1)}" stroke="${entry.color}" stroke-opacity="0.45" stroke-width="1" />
+          <text x="${(lastX + 14).toFixed(1)}" y="${(lblY + 3.5).toFixed(1)}" fill="${entry.color}" font-size="10.5" font-family="Inter, sans-serif" font-weight="600">${esc(shortName)} <tspan fill="#9aa7bd" font-family="IBM Plex Mono, monospace" font-weight="500">${Math.round(entry.totalPts).toLocaleString("en-US")}</tspan></text>
+        </g>`;
+    })
+    .join("");
+
+  const emptyHint = !activeSeries.length
+    ? `<text x="${padL + plotW / 2}" y="${padT + plotH / 2}" text-anchor="middle" fill="#6c7a91" font-size="13" font-family="Inter, sans-serif">Click any owner pill below to plot their weekly scoring pace</text>`
+    : "";
+
+  const pillsHtml = race.series
+    .map((entry) => {
+      const isActive = selected.has(entry.owner_id);
+      return `
+        <button type="button"
+                class="race-pill ${isActive ? "active" : ""}"
+                data-race-toggle="${esc(entry.owner_id)}"
+                aria-pressed="${isActive ? "true" : "false"}"
+                style="--pill-color:${entry.color}"
+                title="${esc(entry.owner_name)} (${esc(entry.team_name)}) — #${entry.rankByPts} regular-season PF: ${fmtDec(entry.totalPts)}">
+          <span class="race-pill-dot" aria-hidden="true"></span>
+          <span class="race-pill-name">${esc(entry.owner_name)}</span>
+          <span class="race-pill-pts mono">${Math.round(entry.totalPts).toLocaleString("en-US")}</span>
+        </button>`;
+    })
+    .join("");
+
+  return `
+    <div class="race-chart-wrap" id="race-chart-wrap">
+      <svg class="chart-svg race-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${s.year} Cumulative Regular-Season Points Race">
+        ${yTicks.join("")}
+        ${xTicks.join("")}
+        <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="#36455d" stroke-width="1.2" />
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="#36455d" stroke-width="1.2" />
+        ${linesSvg}
+        ${emptyHint}
+      </svg>
+      <div class="race-tooltip" id="race-tooltip" hidden></div>
+    </div>
+    <div class="race-legend" role="group" aria-label="Toggle owners on Cumulative Points Race chart">
+      ${pillsHtml}
+    </div>`;
+}
+
+function renderCumulativePointsRaceCard(s) {
+  const race = computeCumulativePointsRace(s);
+  if (!race) return "";
+
+  const firstWk = race.weeks[0];
+  const lastWk = race.weeks[race.weeks.length - 1];
+
+  return `
+    <div class="card points-race-card" id="points-race-card" data-race-year="${s.year}">
+      <div class="card-title">
+        <span>Cumulative Points Race (Weeks ${firstWk}–${lastWk})</span>
+        <div class="race-controls">
+          <span class="muted" style="font-size:11px;font-weight:500;text-transform:none;letter-spacing:0">Click pills to compare</span>
+          <div class="toggle-group">
+            <button type="button" class="toggle-btn" data-race-preset="top3">Top 3</button>
+            <button type="button" class="toggle-btn" data-race-preset="all">All (${race.series.length})</button>
+          </div>
+        </div>
+      </div>
+      <div id="points-race-body">
+        ${renderPointsRaceInner(s, race)}
+      </div>
+    </div>`;
+}
+
+function bindPointsRaceListeners() {
+  const card = document.getElementById("points-race-card");
+  if (!card) return;
+
+  const yearStr = card.dataset.raceYear;
+  const s = state.data?.seasons?.[yearStr];
+  const race = computeCumulativePointsRace(s);
+  if (!race) return;
+
+  const rerenderBody = () => {
+    const body = document.getElementById("points-race-body");
+    if (!body) return;
+    body.innerHTML = renderPointsRaceInner(s, race);
+    syncPresetButtons();
+    wireBodyEvents();
+  };
+
+  const syncPresetButtons = () => {
+    const sel = getRaceSelection(yearStr, race);
+    const top3Ids = race.series.slice(0, 3).map((x) => x.owner_id);
+    const isTop3 = sel.size === top3Ids.length && top3Ids.every((id) => sel.has(id));
+    const isAll = sel.size === race.series.length;
+    card.querySelectorAll("[data-race-preset]").forEach((btn) => {
+      const p = btn.dataset.racePreset;
+      btn.classList.toggle("active", (p === "top3" && isTop3) || (p === "all" && isAll));
+    });
+  };
+
+  const wireBodyEvents = () => {
+    const body = document.getElementById("points-race-body");
+    if (!body) return;
+
+    body.querySelectorAll("[data-race-toggle]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const oid = btn.dataset.raceToggle;
+        const sel = getRaceSelection(yearStr, race);
+        if (sel.has(oid)) sel.delete(oid);
+        else sel.add(oid);
+        rerenderBody();
+      });
+    });
+
+    const wrap = body.querySelector("#race-chart-wrap");
+    const tip = body.querySelector("#race-tooltip");
+    if (!wrap || !tip) return;
+
+    const showTip = (el, clientX, clientY) => {
+      const owner = el.dataset.raceOwner;
+      const color = el.dataset.raceColor;
+      const wk = el.dataset.raceWk;
+      const pts = el.dataset.racePts;
+      const cum = el.dataset.raceCum;
+      tip.innerHTML = `
+        <div class="rt-head"><span class="rt-dot" style="background:${color}"></span><strong>${esc(owner)}</strong> <span class="muted">• Week ${esc(wk)}</span></div>
+        <div class="rt-row"><span class="muted">Weekly Score</span><span class="mono">${esc(pts)}</span></div>
+        <div class="rt-row"><span class="muted">Cumulative</span><span class="mono" style="color:var(--amber-bright);font-weight:700">${esc(cum)}</span></div>`;
+      tip.hidden = false;
+
+      const wrapRect = wrap.getBoundingClientRect();
+      const tipW = tip.offsetWidth || 170;
+      const tipH = tip.offsetHeight || 66;
+      const ptRect = el.getBoundingClientRect();
+      const anchorX = (clientX != null ? clientX : ptRect.left + ptRect.width / 2) - wrapRect.left;
+      const anchorY = (clientY != null ? clientY : ptRect.top) - wrapRect.top;
+
+      let left = anchorX + 12;
+      if (left + tipW > wrapRect.width - 6) left = anchorX - tipW - 12;
+      left = Math.max(6, Math.min(wrapRect.width - tipW - 6, left));
+
+      let top = anchorY - tipH - 10;
+      if (top < 6) top = anchorY + 14;
+      top = Math.max(6, Math.min(wrapRect.height - tipH - 6, top));
+
+      tip.style.left = `${Math.round(left)}px`;
+      tip.style.top = `${Math.round(top)}px`;
+    };
+
+    const hideTip = () => {
+      tip.hidden = true;
+    };
+
+    body.querySelectorAll(".race-pt-group").forEach((pt) => {
+      pt.addEventListener("mouseenter", (e) => showTip(pt, e.clientX, e.clientY));
+      pt.addEventListener("mousemove", (e) => showTip(pt, e.clientX, e.clientY));
+      pt.addEventListener("focus", () => showTip(pt, null, null));
+      pt.addEventListener("click", (e) => {
+        e.stopPropagation();
+        showTip(pt, e.clientX || null, e.clientY || null);
+      });
+      pt.addEventListener("mouseleave", hideTip);
+      pt.addEventListener("blur", hideTip);
+    });
+
+    wrap.addEventListener("mouseleave", hideTip);
+    wrap.addEventListener("click", hideTip);
+  };
+
+  card.querySelectorAll("[data-race-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.racePreset;
+      if (p === "top3") {
+        state.raceSelectionByYear[yearStr] = new Set(race.series.slice(0, 3).map((x) => x.owner_id));
+      } else if (p === "all") {
+        state.raceSelectionByYear[yearStr] = new Set(race.series.map((x) => x.owner_id));
+      }
+      rerenderBody();
+    });
+  });
+
+  syncPresetButtons();
+  wireBodyEvents();
 }
 
 function renderSeasonWeeklyMatrix(s) {
@@ -2378,6 +2760,8 @@ function attachViewListeners() {
   const txType = document.getElementById("tx-type");
   if (txOwner) txOwner.addEventListener("change", (e) => { state.txFilter.owner = e.target.value; render(); });
   if (txType) txType.addEventListener("change", (e) => { state.txFilter.type = e.target.value; render(); });
+
+  bindPointsRaceListeners();
 }
 
 document.addEventListener("DOMContentLoaded", init);
