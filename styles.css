@@ -44,6 +44,8 @@
 html, body {
   margin: 0;
   padding: 0;
+  max-width: 100%;
+  overflow-x: clip;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-sans);
@@ -185,11 +187,16 @@ a:hover { text-decoration: underline; }
   margin: 0 auto;
   padding: 0 20px;
   display: flex;
+  flex-wrap: nowrap;
   gap: 4px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
 }
+.nav-inner::-webkit-scrollbar { display: none; }
 
 .nav-btn {
+  flex: 0 0 auto;
   background: transparent;
   border: none;
   border-bottom: 2px solid transparent;
@@ -245,6 +252,7 @@ a:hover { text-decoration: underline; }
   border-radius: var(--radius);
   padding: 16px 18px;
   margin-bottom: 18px;
+  min-width: 0;
 }
 
 .card-title {
@@ -257,6 +265,7 @@ a:hover { text-decoration: underline; }
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
 }
 
@@ -332,7 +341,9 @@ a:hover { text-decoration: underline; }
 /* Tables */
 .table-wrap {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-subtle);
@@ -1013,13 +1024,25 @@ table.record-table th.wrap-col {
   color: var(--amber-bright);
 }
 
+.two-col > *,
+.season-hero > *,
+.box-score-grid > *,
+.owner-draft-card,
+.podium-box,
+.stat-tile,
+.champ-card {
+  min-width: 0;
+}
+
 /* Analytics Charts & Draft Insight Cards */
 .chart-box {
   width: 100%;
-  overflow-x: auto;
+  max-width: 100%;
+  overflow: hidden;
 }
 .chart-svg {
   width: 100%;
+  max-width: 100%;
   height: auto;
   display: block;
 }
@@ -1078,4 +1101,282 @@ table.record-table th.wrap-col {
 .tx-pill-drop {
   color: #f69ca3;
   font-weight: 500;
+}
+
+/* Mobile & Tablet Responsive Overrides */
+@media (max-width: 768px) {
+  .header-inner {
+    padding: 10px 12px 8px;
+    gap: 8px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .brand {
+    gap: 10px;
+  }
+
+  .brand-emblem {
+    width: 34px;
+    height: 34px;
+    font-size: 16px;
+    border-radius: 8px;
+    flex-shrink: 0;
+  }
+
+  .brand-eyebrow {
+    font-size: 9px;
+    letter-spacing: 0.1em;
+  }
+
+  .brand-title {
+    font-size: 20px;
+  }
+
+  .header-kpis {
+    gap: 6px;
+  }
+
+  .kpi-pill {
+    padding: 4px 9px;
+    gap: 5px;
+  }
+
+  .kpi-val {
+    font-size: 12px;
+  }
+
+  .kpi-lbl {
+    font-size: 10px;
+  }
+
+  .nav-inner {
+    padding: 0 10px;
+    gap: 2px;
+  }
+
+  .nav-btn {
+    padding: 10px 12px;
+    font-size: 13px;
+    min-height: 42px;
+  }
+
+  .container {
+    padding: 14px 12px 44px;
+  }
+
+  .section-header {
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .section-title {
+    font-size: 19px;
+  }
+
+  .section-sub {
+    font-size: 12.5px;
+  }
+
+  .card {
+    padding: 12px;
+    margin-bottom: 14px;
+  }
+
+  .card-title {
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  /* Collapse multi-column card/stat/chart layouts to a single vertical column */
+  .two-col,
+  .kpi-grid,
+  .owner-draft-grid,
+  .champs-grid,
+  .podium-row,
+  .bracket-grid,
+  .box-score-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .season-hero {
+    padding: 14px;
+    gap: 12px;
+  }
+
+  .season-hero .section-title {
+    font-size: 22px !important;
+  }
+
+  /* Seasons year grid: 5 columns on tablets/phones */
+  .year-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .year-pill {
+    padding: 7px 4px;
+    min-height: 48px;
+    justify-content: center;
+  }
+
+  .year-pill .yp-yr {
+    font-size: 15px;
+  }
+
+  .year-pill .yp-sub {
+    max-width: 100%;
+    font-size: 8.5px;
+  }
+
+  /* Subtabs swipe cleanly in a single row on phones */
+  .subtabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 8px;
+    margin-bottom: 12px;
+  }
+  .subtabs::-webkit-scrollbar { display: none; }
+
+  .subtab-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 7px 12px;
+    min-height: 36px;
+  }
+
+  /* Filter controls & toggles */
+  .controls-row {
+    gap: 8px;
+  }
+
+  .controls-row .input,
+  .controls-row .select {
+    flex: 1 1 140px;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 38px;
+    font-size: 14px;
+  }
+
+  .toggle-btn {
+    padding: 7px 11px;
+    min-height: 34px;
+  }
+
+  /* Swipeable tables: compact cells & sticky first columns */
+  table.data-table th,
+  table.data-table td {
+    padding: 6px 8px;
+    font-size: 12px;
+  }
+
+  table.matrix-table td.sticky-col,
+  table.matrix-table th.sticky-col {
+    min-width: 104px;
+    max-width: 124px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 5px 7px;
+  }
+
+  table.weekly-matrix td.sticky-col,
+  table.weekly-matrix th.sticky-col {
+    min-width: 108px;
+    max-width: 128px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 5px 7px;
+  }
+
+  table.h2h-table td.sticky-col,
+  table.h2h-table th.sticky-col {
+    min-width: 96px;
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 5px 7px;
+  }
+
+  .trunc-team {
+    max-width: 155px;
+  }
+
+  .stat-tile {
+    padding: 10px 12px;
+  }
+
+  .stat-tile .st-val {
+    font-size: 20px;
+  }
+
+  /* Modals sized to ~95vw with comfortable mobile padding */
+  .modal-backdrop {
+    padding: 8px;
+  }
+
+  .modal-dialog {
+    width: 95vw;
+    max-width: 95vw;
+    max-height: 90vh;
+  }
+
+  .modal-header {
+    padding: 12px 14px;
+  }
+
+  .modal-header h3 {
+    font-size: 15px;
+    line-height: 1.25;
+  }
+
+  .modal-close {
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+  }
+
+  .modal-body {
+    padding: 12px 14px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .modal-body table.data-table tbody th {
+    width: 110px !important;
+    white-space: normal;
+    vertical-align: top;
+  }
+
+  .modal-body table.data-table tbody th + td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .site-footer {
+    padding: 10px 12px;
+  }
+
+  .provenance-btn {
+    padding: 6px 10px;
+    min-height: 32px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 480px) {
+  .year-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .modal-dialog {
+    width: 96vw;
+    max-width: 96vw;
+    max-height: 92vh;
+  }
 }
